@@ -11,6 +11,7 @@ echo  2  Generate BLUE demo image and open it
 echo  3  Generate RED demo image and open it
 echo  4  Camera realtime detection (index 0, press q to quit)
 echo  5  Camera smoke test (10 frames, no window)
+echo  6  Camera realtime + RECORD video to captures/
 echo  0  Exit
 echo.
 set /p choice=Select: 
@@ -20,6 +21,7 @@ if "%choice%"=="2" goto blue
 if "%choice%"=="3" goto red
 if "%choice%"=="4" goto camera
 if "%choice%"=="5" goto smoke
+if "%choice%"=="6" goto record
 if "%choice%"=="0" goto end
 echo Invalid selection.
 goto menu
@@ -46,6 +48,10 @@ goto menu
 :smoke
 "%PY%" tests\test_camera_smoke.py
 pause
+goto menu
+
+:record
+"%PY%" main.py --source camera --index 0 --color blue --record
 goto menu
 
 :end

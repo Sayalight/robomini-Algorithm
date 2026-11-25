@@ -41,6 +41,7 @@ python tests/test_detector.py
 | 2 / 3 | 生成蓝方 / 红方标注样图并自动打开 | 待激活靶黄框、已激活靶绿框、未选中靶灰框 |
 | 4 | 题2正式演示：相机实时画面 + 识别标注 | 窗口实时显示 FPS，按 `q` 退出、`s` 截图 |
 | 5 | 相机链路自测（不弹窗，读 10 帧） | 逐帧打印耗时，保存 `samples/camera_capture.png` |
+| 6 | 相机实时 + **持续录像** | 实时窗口 + 录像，按 `q` 结束，视频存到 `captures/record_*.mp4` |
 
 命令行等价写法：
 
@@ -48,7 +49,21 @@ python tests/test_detector.py
 python tests/test_detector.py                 # 选项 1
 python tests/test_camera_smoke.py             # 选项 5
 python main.py --source camera --index 0 --color blue   # 选项 4
+python main.py --source camera --index 0 --color blue --record   # 选项 6：持续录像
+python main.py --source camera --color blue --record --no-display --frames 120 --fps 20
 ```
+
+**输出文件位置**：
+
+| 内容 | 路径 |
+|---|---|
+| 持续录像（选项 6 / `--record`） | `captures/record_YYYYMMDD_HHMMSS.mp4` |
+| 单帧截图（实时窗口按 `s`） | `captures/capture_<时间戳>.png` |
+| 相机链路自测截图（选项 5） | `samples/camera_capture.png` |
+
+录像先写到系统临时目录（绕开 Windows 中文路径问题），按 `q` / `Esc` 或
+达到 `--frames` 帧数后正常退出才会移动到 `captures/`；强杀进程不会留下半成品。
+自定义输出位置用 `--record-path`。实测 12 帧 / 10 fps 的录像可被 OpenCV 正常回放。
 
 本机已实测：摄像头 index 0 可用（640×480），相机→检测→标注链路
 平均 7.3 ms/帧。**注意**：相机没有对着能量机关时（如拍到桌面、衣物），

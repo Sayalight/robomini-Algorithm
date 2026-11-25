@@ -5,15 +5,20 @@
   python main.py --source synthetic --color blue --rotation 30 --active 0 --done 1,2
   # 本机相机实时显示（题2）
   python main.py --source camera --index 0 --color blue
-  # 已有图片或视频
-  python main.py --source image --path samples/demo.png --color red
-  python main.py --source video --path match.mp4 --color blue
+  # 相机实时显示 + 持续录像到 captures/record_*.mp4
+  python main.py --source camera --index 0 --color blue --record
+  # 无人值守录 120 帧（不弹窗，用于自动测试/批量采集）
+  python main.py --source camera --color blue --record --no-display --frames 120
 
-按键：q / Esc 退出，s 保存当前标注帧到 captures/
+按键：q / Esc 退出并结束录像，s 保存当前标注帧到 captures/
 """
 
 import argparse
+import os
+import shutil
+import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -45,6 +50,10 @@ def parse_args():
     p.add_argument("--no-axis", action="store_true", help="不绘制机关轴心与半径")
     p.add_argument("--save", type=str, default=None, help="合成模式下直接保存结果图并退出")
     p.add_argument("--no-display", action="store_true", help="不打开显示窗口（服务器/批处理用）")
+    p.add_argument("--record", action="store_true", help="持续录像，输出到 captures/record_*.mp4")
+    p.add_argument("--record-path", type=str, default=None, help="自定义录像输出路径")
+    p.add_argument("--frames", type=int, default=None, help="录/读满指定帧数后自动退出")
+    p.add_argument("--fps", type=float, default=20.0, help="录像帧率")
     return p.parse_args()
 
 
@@ -99,12 +108,29 @@ def main():
     cap = VideoSource(source, args.width, args.height)
     if not cap.open():
         raise SystemExit(f"cannot open source: {source}")
+
+    if args.record_path:
+        final_video = Path(args.record_path)
+    else:
+        final_video = ROOT / "captures" / f"record_{datetime.now():%Y%m%d_%H%M%S}.mp4"
+    final_video.parent.mkdir(parents=True, exist_ok=True)
+
+    writer = None
+    temp_video = None
+    max_frames = args.frames or (150 if args.no_display else None)
     print(f"source opened: {cap.describe()} | press q/Esc to quit, s to capture")
+    if args.record:
+        print(f"recording to: {final_video}")
+    if max_frames:
+        print(f"auto stop after {max_frames} frames")
 
     fps_avg = 0.0
     frame_idx = 0
     try:
         while True:
+            if max_frames and frame_idx >= max_frames:
+                print("reached frame limit")
+                break
             ok, frame = cap.read()
             if not ok or frame is None:
                 print("end of stream")
@@ -115,19 +141,36 @@ def main():
             fps_avg = 1.0 / elapsed if frame_idx == 0 else 0.8 * fps_avg + 0.2 / elapsed
             frame_idx += 1
             annotated = draw_detections(frame, result, show_axis=not args.no_axis, fps=fps_avg)
-            cv2.imshow("Energy mechanism detection", annotated)
-            key = cv2.waitKey(1) & 0xFF
-            if key in (ord("q"), 27):
-                break
-            if key == ord("s"):
-                out_dir = ROOT / "captures"
-                out_dir.mkdir(exist_ok=True)
-                out = out_dir / f"capture_{int(time.time())}.png"
-                imwrite_unicode(out, annotated)
-                print(f"saved: {out}")
+
+            if args.record:
+                if writer is None:
+                    fd, temp_video = tempfile.mkstemp(suffix=".mp4", prefix="robomini_rec_")
+                    os.close(fd)
+                    h, w = annotated.shape[:2]
+                    writer = cv2.VideoWriter(
+                        temp_video, cv2.VideoWriter_fourcc(*"mp4v"), args.fps, (w, h))
+                    if not writer.isOpened():
+                        raise SystemExit("cannot open video writer")
+                writer.write(annotated)
+
+            if not args.no_display:
+                cv2.imshow("Energy mechanism detection", annotated)
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord("q"), 27):
+                    break
+                if key == ord("s"):
+                    out = ROOT / "captures" / f"capture_{int(time.time())}.png"
+                    imwrite_unicode(out, annotated)
+                    print(f"saved: {out}")
     finally:
         cap.release()
-        cv2.destroyAllWindows()
+        if writer is not None:
+            writer.release()
+        if temp_video and os.path.exists(temp_video):
+            shutil.move(temp_video, final_video)
+            print(f"video saved: {final_video} ({final_video.stat().st_size} bytes)")
+        if not args.no_display:
+            cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":
