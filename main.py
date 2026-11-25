@@ -33,6 +33,14 @@ from synthetic import render_scene
 ROOT = Path(__file__).resolve().parent
 
 
+def gui_available() -> bool:
+    """判断当前 OpenCV 是否带窗口支持（headless 版 imshow 会直接抛异常）。"""
+    for line in cv2.getBuildInformation().splitlines():
+        if line.strip().startswith("GUI:"):
+            return line.split(":", 1)[1].strip().upper() != "NONE"
+    return True
+
+
 def parse_args():
     p = argparse.ArgumentParser(description="能量机关灯效识别（题1+题2）")
     p.add_argument("--source", choices=["camera", "video", "image", "synthetic"],
@@ -69,6 +77,10 @@ def make_scene(args):
 
 def main():
     args = parse_args()
+    if not args.no_display and not gui_available():
+        print("WARNING: this OpenCV build has no GUI support (headless).")
+        print("Falling back to no-window mode; use --record to save video to disk.")
+        args.no_display = True
     cfg = DetectorConfig(color=args.color)
     detector = EnergyDetector(cfg)
     axis_hint = (args.axis_x, args.axis_y) if args.axis_x is not None and args.axis_y is not None else None

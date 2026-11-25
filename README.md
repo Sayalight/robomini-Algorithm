@@ -14,6 +14,12 @@
 ```bash
 pip install -r requirements.txt
 
+# 注意：必须是带 GUI 的 opencv-python，不要装 opencv-python-headless。
+# headless 版没有窗口支持，imshow 会报 "function is not implemented" 并崩溃。
+# 检查方法：python -c "import cv2; print([l for l in cv2.getBuildInformation().splitlines() if 'GUI:' in l])"
+# 正确输出应含 WIN32UI；若为 NONE，执行：
+# pip install --force-reinstall opencv-python==4.10.0.84
+
 # 无相机/素材时：生成合成机关图并验证识别效果
 python main.py --source synthetic --color blue --rotation 30 --save samples/demo.png
 python main.py --source synthetic --color red --rotation 55 --active 3 --done 0,4
@@ -65,8 +71,10 @@ python main.py --source camera --color blue --record --no-display --frames 120 -
 达到 `--frames` 帧数后正常退出才会移动到 `captures/`；强杀进程不会留下半成品。
 自定义输出位置用 `--record-path`。实测 12 帧 / 10 fps 的录像可被 OpenCV 正常回放。
 
-本机已实测：摄像头 index 0 可用（640×480），相机→检测→标注链路
-平均 7.3 ms/帧。**注意**：相机没有对着能量机关时（如拍到桌面、衣物），
+本机已实测：摄像头 index 0 可用（640×480），独立窗口实时检测正常，
+相机→检测→标注链路平均 7.3 ms/帧。若 OpenCV 是 headless 构建，
+`main.py` 会打印警告并自动转为无窗口模式（此时必须加 `--record` 才能保存结果）。
+**注意**：相机没有对着能量机关时（如拍到桌面、衣物），
 出现 `UNKNOWN` 或 `IDLE` 框是正常现象；识别正确性由合成场景自测保证，
 拿到真实的机关图像后再按实拍调整 `config.py` 阈值。
 
