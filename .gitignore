@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+captures/*
+!captures/.gitkeep
+samples/*
+!samples/.gitkeep
+!samples/demo_*.png
+*.log
