@@ -5,7 +5,7 @@
 | 题目 | 内容 | 分值 | 本仓库实现 |
 |---|---|---|---|
 | 1 | 识别能量机关"待激活 / 已激活"灯效并在图中标注 | 10 | `detector.py` + `draw.py` |
-| 2 | 调用相机并实时显示相机画面 | 10 | `camera.py` + `main.py` |
+| 2 | 调用相机并实时显示相机画面 | 10 | `camera.py` + `live.py`（持续运行）/ `main.py`（单次演示） |
 
 要求：代码使用 Git 管理，提交视频、技术文档与仓库地址。
 
@@ -24,7 +24,11 @@ pip install -r requirements.txt
 python main.py --source synthetic --color blue --rotation 30 --save samples/demo.png
 python main.py --source synthetic --color red --rotation 55 --active 3 --done 0,4
 
-# 题2：调用本机相机实时显示 + 题1实时标注
+# 题2：调用本机相机实时显示 + 题1实时标注（持续运行，推荐）
+python live.py --index 0 --color blue
+python live.py --index 0 --color blue --record --log   # 持续检测 + 录像 + 状态日志
+
+# 单次演示入口（合成图/图片/视频/相机都能跑）
 python main.py --source camera --index 0 --color blue
 
 # 图片 / 视频
@@ -47,7 +51,9 @@ python tests/test_detector.py
 | 2 / 3 | 生成蓝方 / 红方标注样图并自动打开 | 待激活靶黄框、已激活靶绿框、未选中靶灰框 |
 | 4 | 题2正式演示：相机实时画面 + 识别标注 | 窗口实时显示 FPS，按 `q` 退出、`s` 截图 |
 | 5 | 相机链路自测（不弹窗，读 10 帧） | 逐帧打印耗时，保存 `samples/camera_capture.png` |
-| 6 | 相机实时 + **持续录像** | 实时窗口 + 录像，按 `q` 结束，视频存到 `captures/record_*.mp4` |
+| 6 | 相机实时 + **持续录像**（单次演示入口） | 实时窗口 + 录像，按 `q` 结束，视频存到 `captures/record_*.mp4` |
+| 7 | **持续检测**（稳定版，推荐） | 无限运行到 `q`/`Ctrl+C`，摄像头掉线自动重连，单帧异常不影响整体 |
+| 8 | **持续检测 + 录像 + 状态日志** | 选项 7 全部功能，另存 `captures/live_*.mp4` 与 `captures/states_*.csv` |
 
 命令行等价写法：
 
@@ -57,6 +63,11 @@ python tests/test_camera_smoke.py             # 选项 5
 python main.py --source camera --index 0 --color blue   # 选项 4
 python main.py --source camera --index 0 --color blue --record   # 选项 6：持续录像
 python main.py --source camera --color blue --record --no-display --frames 120 --fps 20
+
+python live.py --index 0 --color blue                       # 选项 7：持续检测，q/Ctrl+C 退出
+python live.py --index 0 --color blue --record --log        # 选项 8：持续检测 + 录像 + CSV
+python live.py --index 0 --no-display --max-seconds 60 --record  # 无人值守跑 60 秒
+python live.py --index 0 --no-display --frames 300          # 跑 300 帧自动停
 ```
 
 **输出文件位置**：
@@ -64,6 +75,8 @@ python main.py --source camera --color blue --record --no-display --frames 120 -
 | 内容 | 路径 |
 |---|---|
 | 持续录像（选项 6 / `--record`） | `captures/record_YYYYMMDD_HHMMSS.mp4` |
+| 持续录像（选项 7/8 / `live.py --record`） | `captures/live_YYYYMMDD_HHMMSS.mp4` |
+| 状态日志（`live.py --log`） | `captures/states_YYYYMMDD_HHMMSS.csv`（逐帧轴心/半径/目标靶/耗时） |
 | 单帧截图（实时窗口按 `s`） | `captures/capture_<时间戳>.png` |
 | 相机链路自测截图（选项 5） | `samples/camera_capture.png` |
 
@@ -78,8 +91,26 @@ python main.py --source camera --color blue --record --no-display --frames 120 -
 出现 `UNKNOWN` 或 `IDLE` 框是正常现象；识别正确性由合成场景自测保证，
 拿到真实的机关图像后再按实拍调整 `config.py` 阈值。
 
-正式提交视频建议录选项 4 的窗口：先对着真实机关（或仿真画面）显示实时识别，
-再按 `s` 截一帧保存标注结果，同一段视频里同时覆盖题 1 和题 2。
+正式提交视频建议用选项 **8**：`live.py` 一边持续识别一边自动录像，
+窗口里对着真实机关（或仿真画面）显示实时标注，识别到待激活靶时终端会即时提示；
+按 `q` 结束即得到 `captures/live_*.mp4`，同一段视频覆盖题 1 和题 2，
+另外还有 CSV 日志可作为技术文档里的数据支撑。
+
+### live.py 的稳定性设计（为什么它适合长时间跑）
+
+| 机制 | 行为 |
+|---|---|
+| 无限循环 | 不设 `--frames` / `--max-seconds` 时一直运行，直到 `q` / `Esc` / `Ctrl+C` |
+| 断连重连 | 连续 10 次读帧失败自动释放并重新打开相机，间隔 0.5→1→2→…→8 秒退避，重连计数显示在画面与退出摘要 |
+| 异常隔离 | 单帧检测抛异常只记数、不退出；连续异常最多打印 3 次避免刷屏 |
+| 录像安全 | 写系统临时目录，正常退出才移入 `captures/`；强杀进程不留下半成品 |
+| 分辨率变化 | 重连后画面尺寸变了会自动重建录像 writer |
+| 无人值守 | `--no-display` 弹不出窗口时照常运行；`--max-seconds` / `--frames` 可定时自动停 |
+| 运行反馈 | 每 10 秒打印帧数/FPS/重连次数/异常数，识别到 ACTIVE 靶即时提示靶编号 |
+| 信号退出 | `Ctrl+C`（SIGINT）与 SIGTERM 都会置停止标志，走完整清理流程 |
+
+实测：`--frames 30` 带录像+日志，30 帧录像 183 KB 可回放，CSV 31 行完整；
+相机索引 99（不存在）跑 3 秒持续重试后正常退出，无异常；算法回归仍 240/240。
 
 ## 识别原理
 

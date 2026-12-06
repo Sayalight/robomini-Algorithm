@@ -2,6 +2,7 @@
 
 题2 要求：调用相机并实时显示相机画面。调用示例：
     python main.py --source camera --index 0 --color blue
+    python live.py --index 0 --color blue     # 持续运行版
 """
 
 from pathlib import Path

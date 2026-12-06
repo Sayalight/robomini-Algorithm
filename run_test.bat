@@ -12,6 +12,8 @@ echo  3  Generate RED demo image and open it
 echo  4  Camera realtime detection (index 0, press q to quit)
 echo  5  Camera smoke test (10 frames, no window)
 echo  6  Camera realtime + RECORD video to captures/
+echo  7  LIVE continuous detection (auto-reconnect, until q/Ctrl+C)
+echo  8  LIVE continuous + RECORD + CSV state log
 echo  0  Exit
 echo.
 set /p choice=Select: 
@@ -22,6 +24,8 @@ if "%choice%"=="3" goto red
 if "%choice%"=="4" goto camera
 if "%choice%"=="5" goto smoke
 if "%choice%"=="6" goto record
+if "%choice%"=="7" goto live
+if "%choice%"=="8" goto live_record
 if "%choice%"=="0" goto end
 echo Invalid selection.
 goto menu
@@ -52,6 +56,14 @@ goto menu
 
 :record
 "%PY%" main.py --source camera --index 0 --color blue --record
+goto menu
+
+:live
+"%PY%" live.py --index 0 --color blue
+goto menu
+
+:live_record
+"%PY%" live.py --index 0 --color blue --record --log
 goto menu
 
 :end
