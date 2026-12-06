@@ -14,6 +14,8 @@ echo  5  Camera smoke test (10 frames, no window)
 echo  6  Camera realtime + RECORD video to captures/
 echo  7  LIVE continuous detection (auto-reconnect, until q/Ctrl+C)
 echo  8  LIVE continuous + RECORD + CSV state log
+echo  9  Q3 pose + ballistics unit tests
+echo  A  Q4 four-stage shooting (mock simulation)
 echo  0  Exit
 echo.
 set /p choice=Select: 
@@ -26,6 +28,9 @@ if "%choice%"=="5" goto smoke
 if "%choice%"=="6" goto record
 if "%choice%"=="7" goto live
 if "%choice%"=="8" goto live_record
+if "%choice%"=="9" goto q3
+if "%choice%"=="a" goto q4
+if "%choice%"=="A" goto q4
 if "%choice%"=="0" goto end
 echo Invalid selection.
 goto menu
@@ -64,6 +69,16 @@ goto menu
 
 :live_record
 "%PY%" live.py --index 0 --color blue --record --log
+goto menu
+
+:q3
+"%PY%" tests\test_pose_ballistics.py
+pause
+goto menu
+
+:q4
+"%PY%" run_stages.py
+pause
 goto menu
 
 :end

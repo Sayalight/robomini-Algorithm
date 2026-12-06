@@ -1,13 +1,19 @@
-# 机甲杯算法组 · 视觉识别模块（题1 + 题2）
+# 机甲杯算法组 · 视觉识别与击打控制（题1 ~ 题4）
 
-对应中期考核算法题：
+对应中期考核算法题（满分 70）：
 
 | 题目 | 内容 | 分值 | 本仓库实现 |
 |---|---|---|---|
 | 1 | 识别能量机关"待激活 / 已激活"灯效并在图中标注 | 10 | `detector.py` + `draw.py` |
 | 2 | 调用相机并实时显示相机画面 | 10 | `camera.py` + `live.py`（持续运行）/ `main.py`（单次演示） |
+| 3 | 解算待激活靶位姿，计算枪管瞄准所需转角 | 10 | `pose.py` + `ballistics.py` |
+| 4 | 部署仿真环境，实现各阶段击打（每阶段 10 分） | 40 | `controller.py` + `simenv.py` + `run_stages.py`（本地 mock 闭环 40/40） |
 
 要求：代码使用 Git 管理，提交视频、技术文档与仓库地址。
+
+> **题4 当前状态**：真实仿真 SDK 尚未提供，控制器已按最小接口 `simenv.MechanismEnv`
+> 实现并在本地 mock 环境端到端验证四阶段 40/40。SDK 到位后只需写一个适配器子类
+> 映射观察/动作，控制器代码无需改动（见"仿真 SDK 对接"）。
 
 ## 快速开始
 
@@ -54,6 +60,8 @@ python tests/test_detector.py
 | 6 | 相机实时 + **持续录像**（单次演示入口） | 实时窗口 + 录像，按 `q` 结束，视频存到 `captures/record_*.mp4` |
 | 7 | **持续检测**（稳定版，推荐） | 无限运行到 `q`/`Ctrl+C`，摄像头掉线自动重连，单帧异常不影响整体 |
 | 8 | **持续检测 + 录像 + 状态日志** | 选项 7 全部功能，另存 `captures/live_*.mp4` 与 `captures/states_*.csv` |
+| 9 | 题3单元测试 | 几何/像素反解/PnP/弹道/提前量/大机关拟合 全 PASS |
+| A | 题4四阶段击打（mock 仿真） | 四阶段 5/5 命中，总分 40/40 PASS |
 
 命令行等价写法：
 
@@ -139,6 +147,77 @@ python live.py --index 0 --no-display --frames 300          # 跑 300 帧自动�
 按长宽比筛选会把它漏掉。直接在靶位上做极坐标方向统计不受连通形状影响，
 也天然对机关旋转不敏感。
 
+## 题3：位姿解算与枪管转角
+
+```bash
+python tests/test_pose_ballistics.py    # 几何/像素反解/PnP/弹道/提前量/大机关拟合 全通过
+```
+
+**坐标系**（全文统一）：原点=机关轴心，Xw 水平向右，Yw 竖直向上，
+Zw 沿场地纵向由机关指向本方云台。靶心轨迹 `(R cosθ, R sinθ, 0)`，R=350 mm；
+枪口在 `(枪口右偏, 枪口高−轴心高, 1950+枪口前伸)`。枪管零位=指向机关轴心，
+输出 `yaw=atan2(Δx,−Δz)`、`pitch=atan2(Δy, 水平距离)`。
+
+**主路径（无需内参）**：从检测到的靶心像素和轴心像素直接求机关转角
+`θ=atan2(−(py−ay), px−ax)`（图像 y 向下故取负），再由几何算 yaw/pitch。
+角度量不受相机距离/焦距缩放影响，鲁棒性好——这是题3的实际方案。
+
+**增强路径（可选 PnP）**：`PoseSolver.solve_with_pnp()` 用靶面四角点 3D-2D 对应
+解靶心位置，需相机内参 + 靶面有效靶区尺寸 + 相机-枪口外参。
+`intrinsics_from_fov(960,540,60)` 可在无标定板时由视场角近似推算内参。
+
+**已验证**：4 方向像素→角度零误差、缩放不变性、PnP 距离反解 800/800 mm、
+大机关 a/ω 拟合误差 <0.001、弹道提前量与解析积分逐位一致。
+
+## 题4：四阶段击打闭环
+
+```bash
+python run_stages.py                      # 四阶段全流程，打印成绩单
+python run_stages.py --stage large        # 只跑大能量机关
+python run_stages.py --no-lead            # 对照组：关闭提前量
+python run_stages.py --json result.json   # 导出成绩单
+python tests/test_controller.py           # 集成测试
+```
+
+闭环链路：**观察 → 题1识别待激活靶 → 题3解算 → 弹道/提前量 → 瞄准 → 发射 → 状态更新**，
+全自动运行，只在阶段切换点允许外部指令（符合自主模式规则）。
+
+四阶段推进链（规则手册 5.5.1）：
+固定靶 → 随机固定靶 → 小能量机关 / 大能量机关，每阶段依次命中 5 个不同靶。
+随机固定靶、小/大机关 3 秒未命中自动换靶。
+
+**提前量**：固定靶不提前；小机关 `θ += (π/3)·t_fly`；大机关用解析积分
+`θ(t+Δt)=θ(t) − (a/ω)[cos ω(t+Δt) − cos ωt] + b·Δt`，其中 a、ω 由连续观测
+角度序列在线拟合（网格搜索 + 线性最小二乘，a∈[0.780,1.045]、ω∈[1.884,2.000]）。
+弹丸飞行时间 `t_fly = 射程/v0`，pitch 自动补偿重力下坠。
+
+**本地 mock 实测**（弹丸初速 18 m/s）：
+
+| 阶段 | 命中 | 发射 | 用时 | 得分 |
+|---|---|---|---|---|
+| 固定靶 | 5/5 | 5 | 0.9 s | 10 |
+| 随机固定靶 | 5/5 | 5 | 0.9 s | 10 |
+| 小能量机关 | 5/5 | 5 | 0.9 s | 10 |
+| 大能量机关 | 5/5 | 5 | 1.0 s | 10 |
+| **合计** | | | | **40/40** |
+
+### 仿真 SDK 对接
+
+`simenv.MechanismEnv` 是控制器唯一依赖的接口：
+
+```python
+class MechanismEnv(ABC):
+    def reset(self, stage) -> Observation          # 重置到指定阶段
+    def observe(self) -> Observation               # 当前观察（含图像与靶状态）
+    def fire(self, yaw_deg, pitch_deg) -> bool     # 按枪管绝对角发射，返回命中
+    def advance(self, dt_s) -> None                # 推进环境时间
+```
+
+`Observation` 需提供 `image`、`axis_px`、`targets_px`、`states`、`active_index`、
+`mechanism_angle_deg`、`stage.name/activated/ammo`、`timestamp_s`。
+SDK 到位后只需实现这四个方法，`ShootingController(env)` 直接可用。
+当前 `MockMechanismEnv` 就是按此接口写的参考实现。
+
 ## 参数与标定
 
 - `config.py` 集中管理颜色阈值、灯条长宽比、方向容差、圆拟合参数。
@@ -151,8 +230,25 @@ python live.py --index 0 --no-display --frames 300          # 跑 300 帧自动�
 - `synthetic.py` 按规则建模（5 靶 × 72°、靶心轨迹半径 350 mm、径向灯条、
   红蓝阵营、旋转角、亮度与噪声），拿到真实素材前用来回归测试算法。
 
+## 上机前必须标定的参数
+
+以下是算法骨架里的占位值，实机/仿真对接后必须替换，否则 pitch 与提前量会偏：
+
+| 参数 | 位置 | 当前占位值 | 获取方式 |
+|---|---|---|---|
+| 枪口离地高度 | `pose.GeometryConfig.muzzle_height_mm` | 460 mm | 制作图；装好后实测 |
+| 机关轴心离地高度 | `pose.GeometryConfig.axis_height_mm` | 700 mm | 制作图；装好后实测 |
+| 枪口前伸 / 右偏 | `pose.GeometryConfig.muzzle_forward/right_mm` | 0 | 制作图 |
+| 弹丸初速 v0 | `ballistics.BallisticsConfig.muzzle_speed_m_s` | 18 m/s | 测速仪或高速摄像；**最关键** |
+| 相机内参（PnP 路径才需要） | `intrinsics_from_fov()` 或标定得到 | FOV 60° 近似 | 棋盘格标定，`cv2.calibrateCamera` |
+| 靶面有效靶区尺寸（PnP 才需要） | `target_corners_mm()` | ±30 mm | 制作图 |
+| 相机-枪口外参（PnP 才需要） | `solve_with_pnp()` 的 offset/rotation | 0 | 联合标定 |
+
+规则已确定、无需标定的值：靶心轨迹半径 350 mm、5 靶 72°、云台到靶面 1950 mm、
+小机关 ω=π/3、大机关 b=2.090−a（a∈[0.780,1.045]、ω∈[1.884,2.000]）。
+
 ## 待补齐
 
-- 题 3：靶位姿解算与枪管转角（需相机内参、靶面真实尺寸、相机-枪管安装标定）。
-- 题 4：仿真环境接口、旋转机关提前量预测。
-- 实拍素材到位后替换合成测试集，补灯效识别演示视频与技术文档。
+- 真实仿真环境 SDK 到位后写 `simenv.MechanismEnv` 适配器，替换 `run_stages.py` 中的 env。
+- 实拍素材到位后替换合成测试集，按实拍调 `config.py` 灯效阈值。
+- 提交视频：题1/2 用 `run_test.bat` 选项 8；题3/4 用 `run_stages.py` 录屏 + 成绩单 JSON。
