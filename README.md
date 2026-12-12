@@ -280,6 +280,45 @@ python tests/test_sim_bridge.py     # 与仿真 geometry 逐位对齐 + 视觉�
 包含：双阵营几何对齐、像素镜像符号、固定靶解算、小机关提前量符号、
 大机关 a/ω 拟合还原、任意 yaw/pitch 下像素→极角往返、无目标返回 None。
 
+### 实机验证记录（2026-12-12，Ubuntu 24.04 + Gazebo Harmonic 8.16）
+
+在虚拟机（4 vCPU / 8 GB，无 GPU）里从零搭起官方仿真并跑通闭环：
+
+1. `apt install ros-jazzy-ros-gz`（只有 ros_gz 桥接，不含 Gazebo 本体）；
+2. 加 OSRF 源后 `apt install gz-harmonic`（得到 `gz sim` 8.16）；
+3. `scripts/build.sh` 构建插件 + `ros2_ws`；
+4. `ros2 launch robomini_sim sim.launch.py`（无头）+ `python3 ros_autoaim.py`。
+
+**实测结果**（`--use-state-angle`，`fixed → random_fixed → small → big`）：
+
+| 阶段推进 | 累计得分 |
+|---|---|
+| fixed → random_fixed | 150 |
+| random_fixed → small | 350 |
+| small → big | 600 |
+| big → small（round=3） | 900 |
+
+四阶段全部自主清靶，之后继续进入 round 3/4 循环累计到 1150 分，
+大机关阶段实时拟合出 `dHub≈+17°` 的提前量。
+
+**在真实 ROS2 上才暴露、已修复的两个 bug**（commit `f564434`）：
+
+- `declare_parameter("use_sim_time", True)` 与 rclpy 自动声明冲突，
+  抛 `ParameterAlreadyDeclaredException` 直接启动失败；改为幂等声明。
+- 开火后乐观地把 `_last_fire_count` 置为 `bullet_count+1`，一旦仿真侧
+  计数没跟上（发射被拒 / 球池耗尽），`count_stable` 永远为假，
+  节点**永久锁死不再开火**；改为首帧对齐 + 3 倍冷却超时解锁。
+
+**已知环境限制**：无 GPU 的软件渲染（Mesa llvmpipe）下，插件通过
+`components::VisualCmd` 更新的灯条材质没有进入相机图像——5 个靶面在
+`/camera/image_raw` 里全是熄灭状态，识别不到 `pending` 靶，
+`ros_autoaim.py` 会回退到 `/rune/state` 真值（日志 `src=state`）。
+这不是算法问题：`/rune/state` 的灯效状态与插件日志
+（`lights applied: off off off pending off`）都正确。
+要用视觉模式跑真仿真，需要 GPU 渲染或带桌面的 GUI 环境；
+另外 VirtualBox 里必须先 `sudo modprobe -r vmwgfx` 让 `/dev/dri` 消失，
+EGL 才会回落到 llvmpipe，否则相机输出全黑。
+
 ## 参数与标定
 
 - `config.py` 集中管理颜色阈值、灯条长宽比、方向容差、圆拟合参数。
