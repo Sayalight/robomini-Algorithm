@@ -1,5 +1,9 @@
 # 机甲杯算法组 · 视觉识别与击打控制（题1 ~ 题4）
 
+仿真平台：[tianze-dev/robomini_sim](https://github.com/tianze-dev/robomini_sim)
+（Gazebo Harmonic + ROS2 Jazzy，其 `geometry.py` 的几何约定被本仓库
+`sim_geometry.py` 完整移植，已做逐位对齐测试）。
+
 对应中期考核算法题（满分 70）：
 
 | 题目 | 内容 | 分值 | 本仓库实现 |
@@ -7,13 +11,14 @@
 | 1 | 识别能量机关"待激活 / 已激活"灯效并在图中标注 | 10 | `detector.py` + `draw.py` |
 | 2 | 调用相机并实时显示相机画面 | 10 | `camera.py` + `live.py`（持续运行）/ `main.py`（单次演示） |
 | 3 | 解算待激活靶位姿，计算枪管瞄准所需转角 | 10 | `pose.py` + `ballistics.py` |
-| 4 | 部署仿真环境，实现各阶段击打（每阶段 10 分） | 40 | `controller.py` + `simenv.py` + `run_stages.py`（本地 mock 闭环 40/40） |
+| 4 | 部署仿真环境，实现各阶段击打（每阶段 10 分） | 40 | `ros_autoaim.py`（**真实仿真** ROS2 节点）+ `controller.py`/`simenv.py`/`run_stages.py`（本地 mock 闭环 40/40） |
 
 要求：代码使用 Git 管理，提交视频、技术文档与仓库地址。
 
-> **题4 当前状态**：真实仿真 SDK 尚未提供，控制器已按最小接口 `simenv.MechanismEnv`
-> 实现并在本地 mock 环境端到端验证四阶段 40/40。SDK 到位后只需写一个适配器子类
-> 映射观察/动作，控制器代码无需改动（见"仿真 SDK 对接"）。
+> **题4 已对接真实仿真**：`https://github.com/tianze-dev/robomini_sim`
+> （Gazebo Harmonic + ROS2 Jazzy）。`ros_autoaim.py` 直接订阅仿真的话题完成
+> 识别→解算→提前量→瞄准→开火闭环；协议映射集中在 `ros_protocol.py`，
+> `sim_geometry.py` 与仿真几何逐位对齐（离线测试已验证）。详见"真实仿真部署"。
 
 ## 快速开始
 
@@ -201,22 +206,79 @@ python tests/test_controller.py           # 集成测试
 | 大能量机关 | 5/5 | 5 | 1.0 s | 10 |
 | **合计** | | | | **40/40** |
 
-### 仿真 SDK 对接
+### 本地 mock 与真实仿真的分工
 
-`simenv.MechanismEnv` 是控制器唯一依赖的接口：
+`simenv.MechanismEnv` 是本地 mock 控制器唯一依赖的接口（`reset/observe/fire/advance`）。
+真实仿真不走这条同步循环——它是异步实时的，所以单独用 `ros_autoaim.py` 做 ROS2 节点，
+但**复用同一套识别/解算/提前量算法**：
 
-```python
-class MechanismEnv(ABC):
-    def reset(self, stage) -> Observation          # 重置到指定阶段
-    def observe(self) -> Observation               # 当前观察（含图像与靶状态）
-    def fire(self, yaw_deg, pitch_deg) -> bool     # 按枪管绝对角发射，返回命中
-    def advance(self, dt_s) -> None                # 推进环境时间
+| | 本地 mock | 真实仿真 |
+|---|---|---|
+| 入口 | `run_stages.py` / `ShootingController` | `ros_autoaim.py` |
+| 环境 | `MockMechanismEnv`（渲染合成图） | Gazebo + `robomini_sim` |
+| 时间 | 同步 `advance(dt)` | 异步话题 + `use_sim_time` |
+| 识别 | `detector.py` | 同一个 `detector.py`（真相机画面） |
+| 解算/提前量 | `pose.py` + `ballistics.py` | `sim_geometry.py` + `ros_protocol.py` |
+| 用途 | 算法回归、离线 40/40 验证 | 题4 实际部署得分 |
+
+## 真实仿真部署（题4）
+
+仓库：`https://github.com/tianze-dev/robomini_sim`，按它 README 构建
+（`scripts/build.sh`，Ubuntu 24.04 + ROS2 Jazzy + Gazebo Harmonic）。
+
+**1. 启动仿真**（终端 A）：
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source <robomini_sim>/ros2_ws/install/setup.bash
+ros2 launch robomini_sim sim.launch.py side:=blue control_mode:=auto
+# 有显示器可加 gui:=true；无头服务器默认 false
 ```
 
-`Observation` 需提供 `image`、`axis_px`、`targets_px`、`states`、`active_index`、
-`mechanism_angle_deg`、`stage.name/activated/ammo`、`timestamp_s`。
-SDK 到位后只需实现这四个方法，`ShootingController(env)` 直接可用。
-当前 `MockMechanismEnv` 就是按此接口写的参考实现。
+**2. 启动自瞄节点**（终端 B）：
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source <robomini_sim>/ros2_ws/install/setup.bash
+export PYTHONPATH="<本 vision 目录>:$PYTHONPATH"
+python3 ros_autoaim.py --side blue
+```
+
+常用参数：`--use-state-angle`（跳过视觉反解直接用真值，先验证闭环）、
+`--no-fire`（只瞄准不发射，调参用）、`--no-lead`（关闭提前量做对照）、
+`--aim-tol-deg 1.0`、`--fire-cooldown 0.45`。ROS2 参数也可覆盖：
+`--ros-args -p side:=red -p use_vision:=false`。
+
+**话题映射**（`ros_autoaim.py` 内部完成）：
+
+| 订阅 | 用途 | 发布 | 用途 |
+|---|---|---|---|
+| `/camera/image_raw` | 题1识别画面 | `/vision_to_gimbal` | `mode=1` 瞄准 / `mode=2` 开火 |
+| `/camera/camera_info` | 内参（精确视觉反解） | | |
+| `/gimbal_to_vision` | 实测云台角、`bullet_speed`、发弹数 | | |
+| `/rune/state` | 靶态/机关角/阶段/得分 | | |
+| `/launcher/<side>/state` | 枪口世界坐标 | | |
+
+**关键换算（都在 `ros_protocol.py`，已离线验证）**：
+
+- 下发角度单位 **rad**；yaw=0 蓝方指向 +Y / 红方 -Y，逆时针为正，pitch 抬头为正。
+  `sim_geometry.py` 与仿真 `geometry.py` 同约定，算出的 yaw/pitch 直接下发。
+- `/rune/state` 的 `target_angles[i] = theta0_i − hub_angle`：机关转过 `dHub`，
+  靶极角变化 **−dHub**，提前量按此符号预测。
+- 相机与枪管同轴；yaw≠0 时用内参 + 实测云台角把像素反投影成世界射线，
+  与靶平面 `y=axis_y` 求交得到靶极角（`pixel_ray_target_angle_rad`），
+  任意云台姿态都成立；内参缺失才退化为图像中心差近似。
+- 弹速优先取 `/gimbal_to_vision.bullet_speed`（仿真默认 12 m/s），
+  枪口坐标优先取 `/launcher/<side>/state.muzzle`，不再依赖占位标定值。
+
+离线验证（无需 ROS2）：
+
+```bash
+python tests/test_sim_bridge.py     # 与仿真 geometry 逐位对齐 + 视觉反解往返 + 提前量
+```
+
+包含：双阵营几何对齐、像素镜像符号、固定靶解算、小机关提前量符号、
+大机关 a/ω 拟合还原、任意 yaw/pitch 下像素→极角往返、无目标返回 None。
 
 ## 参数与标定
 
@@ -232,23 +294,26 @@ SDK 到位后只需实现这四个方法，`ShootingController(env)` 直接可�
 
 ## 上机前必须标定的参数
 
-以下是算法骨架里的占位值，实机/仿真对接后必须替换，否则 pitch 与提前量会偏：
+离线骨架 `pose.py` / `ballistics.py` 里保留占位值供无仿真环境时回归；
+**接真实仿真时这些值由话题实时给出，不需要手工标定**（标"仿真已解决"的项）：
 
-| 参数 | 位置 | 当前占位值 | 获取方式 |
+| 参数 | 离线占位值 | 仿真对接后 | 真机获取方式 |
 |---|---|---|---|
-| 枪口离地高度 | `pose.GeometryConfig.muzzle_height_mm` | 460 mm | 制作图；装好后实测 |
-| 机关轴心离地高度 | `pose.GeometryConfig.axis_height_mm` | 700 mm | 制作图；装好后实测 |
-| 枪口前伸 / 右偏 | `pose.GeometryConfig.muzzle_forward/right_mm` | 0 | 制作图 |
-| 弹丸初速 v0 | `ballistics.BallisticsConfig.muzzle_speed_m_s` | 18 m/s | 测速仪或高速摄像；**最关键** |
-| 相机内参（PnP 路径才需要） | `intrinsics_from_fov()` 或标定得到 | FOV 60° 近似 | 棋盘格标定，`cv2.calibrateCamera` |
-| 靶面有效靶区尺寸（PnP 才需要） | `target_corners_mm()` | ±30 mm | 制作图 |
-| 相机-枪口外参（PnP 才需要） | `solve_with_pnp()` 的 offset/rotation | 0 | 联合标定 |
+| 枪口世界坐标 | `muzzle_height=460` / `axis_height=700` | **仿真已解决**：`/launcher/<side>/state.muzzle` | 制作图 + 装车实测 |
+| 弹丸初速 v0 | 18 m/s | **仿真已解决**：`/gimbal_to_vision.bullet_speed`（默认 12） | 测速仪或高速摄像；**最关键** |
+| 相机内参 | FOV 60° 近似 | **仿真已解决**：`/camera/camera_info` | 棋盘格标定 `cv2.calibrateCamera` |
+| 靶面尺寸 | ±30 mm | 仿真为 195 mm 方形板 | 制作图 |
+| 相机-枪口外参 | 0 | 仿真中相机与枪管同轴，外参为单位阵 | 联合标定 |
+| 机关几何（350 mm / 72° / 1950 mm / π/3） | 已写死 | 与 `sim_geometry.py` 一致 | 规则确定值 |
 
 规则已确定、无需标定的值：靶心轨迹半径 350 mm、5 靶 72°、云台到靶面 1950 mm、
 小机关 ω=π/3、大机关 b=2.090−a（a∈[0.780,1.045]、ω∈[1.884,2.000]）。
 
 ## 待补齐
 
-- 真实仿真环境 SDK 到位后写 `simenv.MechanismEnv` 适配器，替换 `run_stages.py` 中的 env。
-- 实拍素材到位后替换合成测试集，按实拍调 `config.py` 灯效阈值。
-- 提交视频：题1/2 用 `run_test.bat` 选项 8；题3/4 用 `run_stages.py` 录屏 + 成绩单 JSON。
+- `ros_autoaim.py` 的视觉识别阈值仍是按合成图标定的，拿到仿真相机实拍帧后按
+  `config.py` 调整 `min_value` / `merge_distance` / `direction_tolerance_deg`；
+  临时可先用 `--use-state-angle` 走真值角度打通闭环。
+- 真机部署时把 `/camera/camera_info` 换成实拍标定内参，枪口坐标从制作图/实测填入。
+- 提交视频：题1/2 用 `run_test.bat` 选项 8；题3/4 用仿真 Gazebo 画面录屏 +
+  `ros_autoaim.py` 终端日志（阶段推进 / 瞄准角 / 得分），或 `run_stages.py` 成绩单 JSON。
