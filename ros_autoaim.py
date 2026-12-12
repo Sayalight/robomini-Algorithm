@@ -111,15 +111,23 @@ def build_node_class():
     class AutoAimNode(Node):
         def __init__(self, args):
             super().__init__("robomini_autoaim")
-            self.declare_parameter("side", args.side)
-            self.declare_parameter("use_sim_time", True)
-            self.declare_parameter("fire_cooldown_s", args.fire_cooldown)
-            self.declare_parameter("aim_tol_deg", args.aim_tol_deg)
-            self.declare_parameter("min_confidence", args.min_confidence)
-            self.declare_parameter("use_lead", not args.no_lead)
-            self.declare_parameter("use_vision", not args.use_state_angle)
-            self.declare_parameter("no_fire", args.no_fire)
-            self.declare_parameter("loop_hz", args.loop_hz)
+
+            def _declare(name, default):
+                # rclpy 会自动声明 use_sim_time；重复声明会抛
+                # ParameterAlreadyDeclaredException，这里统一做幂等处理。
+                if not self.has_parameter(name):
+                    self.declare_parameter(name, default)
+                return self.get_parameter(name).value
+
+            _declare("side", args.side)
+            _declare("use_sim_time", True)
+            _declare("fire_cooldown_s", args.fire_cooldown)
+            _declare("aim_tol_deg", args.aim_tol_deg)
+            _declare("min_confidence", args.min_confidence)
+            _declare("use_lead", not args.no_lead)
+            _declare("use_vision", not args.use_state_angle)
+            _declare("no_fire", args.no_fire)
+            _declare("loop_hz", args.loop_hz)
 
             g = lambda k: self.get_parameter(k).value  # noqa: E731
             self.side = str(g("side"))
@@ -141,7 +149,7 @@ def build_node_class():
             self._camera_info = None
             self._last_stage = None
             self._last_fire_t = -1e9
-            self._last_fire_count = 0
+            self._last_fire_count = -1  # 哨兵：首帧再与仿真侧 bullet_count 对齐
             self._shots = 0
             self._hits = 0
             self._last_log_t = -1e9
@@ -252,7 +260,15 @@ def build_node_class():
             converged = err_yaw <= self.aim_tol and err_pitch <= self.aim_tol
             now = self._now()
             cooled = (now - self._last_fire_t) >= self.cooldown
+            if self._last_fire_count < 0:
+                # 首次收到反馈：对齐仿真侧计数，避免历史发弹数导致永不发射
+                self._last_fire_count = s.bullet_count
             count_stable = s.bullet_count == self._last_fire_count
+            if not count_stable and (now - self._last_fire_t) > 3.0 * self.cooldown:
+                # 发射被仿真拒绝 / 球池暂时耗尽时计数不会增加。此处超时解锁，
+                # 否则乐观 +1 的计数会让节点永久卡在“等待上一发登记”状态。
+                self._last_fire_count = s.bullet_count
+                count_stable = True
 
             fire = bool(converged and cooled and count_stable and not self.no_fire)
             if fire:
